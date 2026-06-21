@@ -24,6 +24,7 @@ model Candidate {
   educations        Education[]
   workExperiences   WorkExperience[]
   resumes           Resume[]
+  applications      Application[]
 }
 
 model Education {
@@ -54,4 +55,163 @@ model Resume {
   uploadDate  DateTime
   candidateId Int
   candidate   Candidate @relation(fields: [candidateId], references: [id])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ATS workflow entities (recruitment flow for open positions)
+// Normalized to 3NF; status/type domains modeled as enums; indexes derived from
+// expected high-traffic queries rather than blind FK indexing.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum PositionStatus {
+  DRAFT
+  OPEN
+  CLOSED
+  ARCHIVED
+}
+
+enum ApplicationStatus {
+  RECEIVED
+  REVIEWING
+  INTERVIEWING
+  OFFERED
+  REJECTED
+  HIRED
+  WITHDRAWN
+}
+
+enum InterviewResult {
+  PENDING
+  PASSED
+  FAILED
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  INTERNSHIP
+  TEMPORARY
+}
+
+model Company {
+  id        Int        @id @default(autoincrement())
+  name      String     @db.VarChar(255)
+  employees Employee[]
+  positions Position[]
+}
+
+model Employee {
+  id         Int         @id @default(autoincrement())
+  companyId  Int
+  name       String      @db.VarChar(255)
+  email      String      @unique @db.VarChar(255)
+  role       String      @db.VarChar(100)
+  isActive   Boolean     @default(true)
+  company    Company     @relation(fields: [companyId], references: [id])
+  interviews Interview[]
+
+  // Listing/filtering employees of a company
+  @@index([companyId])
+}
+
+model Position {
+  id                  Int            @id @default(autoincrement())
+  companyId           Int
+  interviewFlowId     Int
+  title               String         @db.VarChar(255)
+  description         String?        @db.Text
+  status              PositionStatus @default(DRAFT)
+  isVisible           Boolean        @default(false)
+  location            String?        @db.VarChar(255)
+  jobDescription      String?        @db.Text
+  requirements        String?        @db.Text
+  responsibilities    String?        @db.Text
+  salaryMin           Decimal?       @db.Decimal(12, 2)
+  salaryMax           Decimal?       @db.Decimal(12, 2)
+  employmentType      EmploymentType?
+  benefits            String?        @db.Text
+  companyDescription  String?        @db.Text
+  applicationDeadline DateTime?      @db.Date
+  contactInfo         String?        @db.VarChar(255)
+  company             Company        @relation(fields: [companyId], references: [id])
+  interviewFlow       InterviewFlow  @relation(fields: [interviewFlowId], references: [id])
+  applications        Application[]
+
+  // "Show visible open positions for a company" — leading columns cover the
+  // most common public/board listing query.
+  @@index([companyId, status, isVisible])
+  // Resolve the flow assigned to positions.
+  @@index([interviewFlowId])
+}
+
+model InterviewFlow {
+  id             Int             @id @default(autoincrement())
+  description    String          @db.VarChar(255)
+  positions      Position[]
+  interviewSteps InterviewStep[]
+}
+
+model InterviewType {
+  id             Int             @id @default(autoincrement())
+  name           String          @db.VarChar(100)
+  description    String?         @db.Text
+  interviewSteps InterviewStep[]
+}
+
+model InterviewStep {
+  id              Int           @id @default(autoincrement())
+  interviewFlowId Int
+  interviewTypeId Int
+  name            String        @db.VarChar(255)
+  orderIndex      Int
+  interviewFlow   InterviewFlow @relation(fields: [interviewFlowId], references: [id])
+  interviewType   InterviewType @relation(fields: [interviewTypeId], references: [id])
+  interviews      Interview[]
+
+  // Each step has a unique position within a flow; also serves ordered reads
+  // of a flow's steps (leading column = interviewFlowId).
+  @@unique([interviewFlowId, orderIndex])
+  // Resolve a step's interview type.
+  @@index([interviewTypeId])
+}
+
+model Application {
+  id              Int               @id @default(autoincrement())
+  positionId      Int
+  candidateId     Int
+  applicationDate DateTime          @default(now()) @db.Date
+  status          ApplicationStatus @default(RECEIVED)
+  notes           String?           @db.Text
+  position        Position          @relation(fields: [positionId], references: [id])
+  candidate       Candidate         @relation(fields: [candidateId], references: [id])
+  interviews      Interview[]
+
+  // A candidate applies at most once per position.
+  @@unique([positionId, candidateId])
+  // Recruiter review queue: applications of a position filtered by status.
+  @@index([positionId, status])
+  // Candidate dashboard: a candidate's applications.
+  @@index([candidateId])
+}
+
+model Interview {
+  id              Int             @id @default(autoincrement())
+  applicationId   Int
+  interviewStepId Int
+  employeeId      Int
+  interviewDate   DateTime        @db.Date
+  result          InterviewResult @default(PENDING)
+  score           Int?
+  notes           String?         @db.Text
+  application     Application     @relation(fields: [applicationId], references: [id])
+  interviewStep   InterviewStep   @relation(fields: [interviewStepId], references: [id])
+  employee        Employee        @relation(fields: [employeeId], references: [id])
+
+  // Load all interviews of an application.
+  @@index([applicationId])
+  // An interviewer's agenda, ordered by date.
+  @@index([employeeId, interviewDate])
+  // Resolve interviews per step.
+  @@index([interviewStepId])
 }
